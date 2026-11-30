@@ -58,8 +58,8 @@ appstream() {
         return 1
     fi
     tar -czf "$work/appstream-icons.tar.gz" -C "$work/icons" . || return 1
-    modifyrepo_c --quiet --mdtype=appstream "$data" "$site/repodata" || return 1
-    modifyrepo_c --quiet --mdtype=appstream-icons "$work/appstream-icons.tar.gz" "$site/repodata" || return 1
+    modifyrepo_c --mdtype=appstream "$data" "$site/repodata" >/dev/null || return 1
+    modifyrepo_c --mdtype=appstream-icons "$work/appstream-icons.tar.gz" "$site/repodata" >/dev/null || return 1
     rm -rf "$work"
 }
 appstream || echo "::warning::AppStream metadata not added: Lagotto updates still work, but it may not appear as an app in Discover. / Metadati AppStream non aggiunti."

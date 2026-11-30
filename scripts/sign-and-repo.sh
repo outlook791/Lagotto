@@ -41,18 +41,25 @@ createrepo_c --quiet "$site"
 # Scheda dell'app per Discover e GNOME Software (metadati AppStream nel repository).
 # Senza, gli aggiornamenti arrivano lo stesso: per questo un errore qui è solo un avviso.
 appstream() {
-    dnf -y -q install appstream-compose cpio >/dev/null
+    dnf -y -q install appstream-compose cpio >/dev/null || return 1
     work=$(mktemp -d)
     mkdir -p "$work/root"
     for f in dist/*.rpm; do
-        (cd "$work/root" && rpm2cpio "$OLDPWD/$f" | cpio -idm --quiet)
+        (cd "$work/root" && rpm2cpio "$OLDPWD/$f" | cpio -idm --quiet) || return 1
     done
-    appstreamcli compose --no-color --origin=lagotto --result-root="$work/out" \
-        --data-dir="$work/data" --icons-dir="$work/icons" "$work/root" >/dev/null
-    ls "$work/data"/*.xml.gz >/dev/null
-    tar -czf "$work/appstream-icons.tar.gz" -C "$work/icons" .
-    modifyrepo_c --quiet --mdtype=appstream "$work/data"/lagotto.xml.gz "$site/repodata"
-    modifyrepo_c --quiet --mdtype=appstream-icons "$work/appstream-icons.tar.gz" "$site/repodata"
+    if ! appstreamcli compose --no-color --origin=lagotto --result-root="$work/out" \
+        --data-dir="$work/data" --icons-dir="$work/icons" --print-report=full "$work/root" > "$work/report" 2>&1; then
+        cat "$work/report" >&2
+        return 1
+    fi
+    data=$(ls "$work/data"/*.xml.gz 2>/dev/null | head -1)
+    if [ -z "$data" ]; then
+        cat "$work/report" >&2
+        return 1
+    fi
+    tar -czf "$work/appstream-icons.tar.gz" -C "$work/icons" . || return 1
+    modifyrepo_c --quiet --mdtype=appstream "$data" "$site/repodata" || return 1
+    modifyrepo_c --quiet --mdtype=appstream-icons "$work/appstream-icons.tar.gz" "$site/repodata" || return 1
     rm -rf "$work"
 }
 appstream || echo "::warning::AppStream metadata not added: Lagotto updates still work, but it may not appear as an app in Discover. / Metadati AppStream non aggiunti."

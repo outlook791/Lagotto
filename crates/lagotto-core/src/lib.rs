@@ -7,10 +7,13 @@
 pub mod carve;
 pub mod diag;
 pub mod disks;
+pub mod easy;
 pub mod found;
+pub mod health;
 pub mod helper;
 pub mod moments;
 pub mod notice;
+pub mod protect;
 pub mod recover;
 pub mod scan;
 pub mod tools;

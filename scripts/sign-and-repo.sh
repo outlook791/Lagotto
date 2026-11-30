@@ -37,6 +37,25 @@ rm -rf "$check"
 cp dist/*.rpm "$site/"
 cp packaging/lagotto.repo "$site/lagotto.repo"
 createrepo_c --quiet "$site"
+
+# Scheda dell'app per Discover e GNOME Software (metadati AppStream nel repository).
+# Senza, gli aggiornamenti arrivano lo stesso: per questo un errore qui è solo un avviso.
+appstream() {
+    dnf -y -q install appstream-compose cpio >/dev/null
+    work=$(mktemp -d)
+    mkdir -p "$work/root"
+    for f in dist/*.rpm; do
+        (cd "$work/root" && rpm2cpio "$OLDPWD/$f" | cpio -idm --quiet)
+    done
+    appstreamcli compose --no-color --origin=lagotto --result-root="$work/out" \
+        --data-dir="$work/data" --icons-dir="$work/icons" "$work/root" >/dev/null
+    ls "$work/data"/*.xml.gz >/dev/null
+    tar -czf "$work/appstream-icons.tar.gz" -C "$work/icons" .
+    modifyrepo_c --quiet --mdtype=appstream "$work/data"/lagotto.xml.gz "$site/repodata"
+    modifyrepo_c --quiet --mdtype=appstream-icons "$work/appstream-icons.tar.gz" "$site/repodata"
+    rm -rf "$work"
+}
+appstream || echo "::warning::AppStream metadata not added: Lagotto updates still work, but it may not appear as an app in Discover. / Metadati AppStream non aggiunti."
 cat > site/index.html <<'HTML'
 <!doctype html>
 <meta charset="utf-8">

@@ -30,8 +30,8 @@ Lagotto asks you to accept this the first time it starts; without acceptance it 
 Three steps, one window, no menus: everything you need is in sight. Lagotto looks the same on KDE Plasma, GNOME, Xfce, Cinnamon and every other desktop.
 
 1. **What did you lose, and where?** Choose the disk. Each disk shows its chances: *high* for USB sticks, camera cards and hard disks; *low* for SSDs that empty deleted files (TRIM), and for encrypted disks. Then complete the sentence *"I'm looking for photos and videos from any time on the USB stick"* by tapping the underlined words.
-2. **Lagotto sniffs, in two phases.** Phase 1 finds deleted files with their names (The Sleuth Kit); phase 2, if you want it, rebuilds files without names from the raw content (PhotoRec) and saves them straight into a folder on another disk. The two phases are shown at the top, the disk is drawn like Lagotto's curly coat, and the *sniffing diary* tells you what is happening in plain words. Phase 2 can be paused and resumed. Nothing is written on the disk you recover from.
-3. **Your found moments.** Photos and videos close in time are grouped into moments, from the dates inside the files. Choose files or whole moments, pick a folder on another disk, press *Recover*.
+2. **Lagotto sniffs, in two phases.** First it looks in the easy places, where deleted files are often still whole and with their names: the Trash (also the one on USB sticks) and the system snapshots (Snapper, Timeshift). Then phase 1 finds deleted files with their names (The Sleuth Kit); phase 2, if you want it, rebuilds files without names from the raw content (PhotoRec) and saves them straight into a folder on another disk. The two phases are shown at the top, the disk is drawn like Lagotto's curly coat, and the *sniffing diary* tells you what is happening in plain words. Phase 2 can be paused and resumed, and *Stop* stops at once. Nothing is written on the disk you recover from: USB sticks and external disks are even made read-only while Lagotto works, so the system does not write on them by itself (never the system disk). If the disk's own health check (SMART) says it is failing, Lagotto tells you before tiring it. The computer does not go to sleep while Lagotto searches or copies.
+3. **Your found moments.** Photos and videos close in time are grouped into moments, from the dates inside the files. Type part of a name to find a file at once. Choose files or whole moments, pick a folder on another disk, press *Recover*.
 
 <p align="center"><img src="docs/screenshots/en/scelta.png" width="420" alt="Choosing the disk, with honest chances"> <img src="docs/screenshots/en/results.png" width="420" alt="Found moments and files"></p>
 
@@ -43,6 +43,7 @@ At the end you get how many files came back, how much space they take and how ma
 |---|---|
 | ✅ Deleted files **with their names** | FAT, exFAT, NTFS, ext2/3/4, HFS and more, through The Sleuth Kit. On FAT disks the first letter of deleted names is lost: Lagotto shows it as `?`. |
 | ✅ Files **without names**, after formatting | PhotoRec rebuilds more than 480 kinds of files from raw content: *Search also without names…* after the first phase. It can be paused and resumed. |
+| ✅ Files in the Trash and in snapshots | Whole, with names and folders. The snapshots are read with your password, and only your own folder. |
 | ✅ Disk images | Open a `.img`/`.dd` file: it is read safely. |
 | ⚠️ ext4 | Names are often lost when a file is deleted; the raw search still works. |
 | ❌ SSDs with TRIM, encrypted disks without the password, overwritten files | No program can bring these back. Lagotto says so before you start. |

@@ -121,6 +121,7 @@ mod tests {
             state: FileState::Unknown,
             origin: Origin::Names,
             deleted: true,
+            live: None,
         }
     }
 

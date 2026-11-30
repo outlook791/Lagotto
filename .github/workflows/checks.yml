@@ -141,5 +141,7 @@ jobs:
           dnf -y -q install lagotto
           rpm -q lagotto
           rpm -qi lagotto | grep -i '^Signature' | grep -vi none
+          # La scheda per Discover e GNOME Software.
+          grep -q 'type="appstream"' site/rpm/repodata/repomd.xml
           echo "Repository OK"
 

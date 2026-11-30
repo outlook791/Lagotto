@@ -39,6 +39,24 @@ pub enum Request {
     CarvePause,
     CarveResume,
     CarveStop,
+    /// Ferma subito la lettura in corso (`list`). Non ha risposta.
+    Cancel,
+    /// Salute del disco (smartctl, in JSON).
+    Smart {
+        path: PathBuf,
+    },
+    /// Rimonta in sola lettura le partizioni montate del disco (mai quello del sistema).
+    Protect {
+        path: PathBuf,
+    },
+    /// Rimette in scrittura ciò che `protect` aveva messo in sola lettura.
+    Unprotect,
+    /// Nelle istantanee del sistema: i file della cartella personale che oggi mancano.
+    SnapList,
+    /// Legge un file dentro un'istantanea (stessi blocchi di `cat`).
+    ReadSnap {
+        path: PathBuf,
+    },
     Quit,
 }
 
@@ -62,6 +80,7 @@ pub fn error_from_code(code: &str, data: &str) -> LagottoError {
         "L105" => LagottoError::UnknownFilesystem,
         "L107" => LagottoError::NotAuthorized,
         "L108" => LagottoError::BadDestination(data.into()),
+        "L109" => LagottoError::Stopped,
         _ => LagottoError::ToolFailed {
             tool: "lagotto-helper".into(),
             detail: data.into(),
@@ -72,7 +91,23 @@ pub fn error_from_code(code: &str, data: &str) -> LagottoError {
 /// Client: avvia l'helper con `pkexec` (la finestra della password del sistema)
 /// e gli passa le richieste. Una sola password per tutta la sessione.
 pub struct HelperReader {
-    inner: Mutex<(Child, ChildStdin, BufReader<ChildStdout>)>,
+    /// Le risposte (e il processo). Chi la tiene aspetta una risposta.
+    inner: Mutex<(Child, BufReader<ChildStdout>)>,
+    /// Le richieste: separata, così `cancel` passa anche mentre si aspetta.
+    input: Mutex<ChildStdin>,
+}
+
+/// Come va la protezione del disco in sola lettura.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protection {
+    /// Rimontate in sola lettura tante partizioni.
+    Done(usize),
+    /// Niente di montato: il sistema non ci scrive comunque.
+    NotMounted,
+    /// È il disco del sistema: non si può.
+    SystemDisk,
+    /// Il sistema non ha voluto (file aperti in scrittura).
+    Busy,
 }
 
 impl HelperReader {
@@ -89,12 +124,13 @@ impl HelperReader {
         let stdin = child.stdin.take().expect("stdin");
         let stdout = BufReader::new(child.stdout.take().expect("stdout"));
         let me = HelperReader {
-            inner: Mutex::new((child, stdin, stdout)),
+            inner: Mutex::new((child, stdout)),
+            input: Mutex::new(stdin),
         };
         // La prima risposta arriva dopo la password: se manca, l'utente ha annullato.
         let mut g = me.inner.lock().unwrap();
         let mut line = String::new();
-        if g.2.read_line(&mut line).unwrap_or(0) == 0 || !line.contains("\"ok\":true") {
+        if g.1.read_line(&mut line).unwrap_or(0) == 0 || !line.contains("\"ok\":true") {
             return Err(LagottoError::NotAuthorized);
         }
         drop(g);
@@ -118,13 +154,18 @@ impl HelperReader {
         candidates.into_iter().find(|p| p.is_file())
     }
 
+    fn send(&self, req: &Request) -> Result<(), LagottoError> {
+        let mut i = self.input.lock().unwrap();
+        writeln!(i, "{}", serde_json::to_string(req).unwrap())
+            .map_err(|_| LagottoError::NotAuthorized)?;
+        i.flush().map_err(|_| LagottoError::NotAuthorized)
+    }
+
     fn request(&self, req: &Request) -> Result<Reply, LagottoError> {
         let mut g = self.inner.lock().unwrap();
-        let line = serde_json::to_string(req).unwrap();
-        writeln!(g.1, "{line}").map_err(|_| LagottoError::NotAuthorized)?;
-        g.1.flush().ok();
+        self.send(req)?;
         let mut resp = String::new();
-        if g.2.read_line(&mut resp).unwrap_or(0) == 0 {
+        if g.1.read_line(&mut resp).unwrap_or(0) == 0 {
             return Err(LagottoError::NotAuthorized);
         }
         let r: Reply = serde_json::from_str(&resp).map_err(|e| LagottoError::ToolFailed {
@@ -181,8 +222,9 @@ impl crate::carve::CarveJob for HelperCarve {
 
 impl Drop for HelperReader {
     fn drop(&mut self) {
+        // L'helper alla chiusura rimette anche il disco in scrittura.
+        let _ = self.send(&Request::Quit);
         if let Ok(mut g) = self.inner.lock() {
-            let _ = writeln!(g.1, "{}", serde_json::to_string(&Request::Quit).unwrap());
             let _ = g.0.wait();
         }
     }
@@ -201,17 +243,30 @@ impl Reader for HelperReader {
         Ok(self.request(&Request::Mmls { path: path.into() })?.data)
     }
     fn cat(&self, t: &Target, inode: &str, out: &mut dyn Write) -> Result<u64, LagottoError> {
+        self.stream(
+            &Request::Cat {
+                path: t.path.clone(),
+                offset: t.offset,
+                inode: inode.into(),
+            },
+            out,
+        )
+    }
+    fn cancel(&self) {
+        let _ = self.send(&Request::Cancel);
+    }
+    fn read_protected(&self, path: &Path, out: &mut dyn Write) -> Result<u64, LagottoError> {
+        self.stream(&Request::ReadSnap { path: path.into() }, out)
+    }
+}
+
+impl HelperReader {
+    /// Una richiesta che risponde con blocchi di dati (`cat`, `readsnap`).
+    fn stream(&self, req: &Request, out: &mut dyn Write) -> Result<u64, LagottoError> {
         let mut g = self.inner.lock().unwrap();
-        let req = Request::Cat {
-            path: t.path.clone(),
-            offset: t.offset,
-            inode: inode.into(),
-        };
-        writeln!(g.1, "{}", serde_json::to_string(&req).unwrap())
-            .map_err(|_| LagottoError::NotAuthorized)?;
-        g.1.flush().ok();
+        self.send(req)?;
         let mut head = String::new();
-        g.2.read_line(&mut head)
+        g.1.read_line(&mut head)
             .map_err(|_| LagottoError::NotAuthorized)?;
         let r: Reply = serde_json::from_str(&head).unwrap_or_default();
         if !r.ok {
@@ -220,25 +275,54 @@ impl Reader for HelperReader {
         let mut total = 0u64;
         loop {
             let mut len = [0u8; 4];
-            g.2.read_exact(&mut len)
+            g.1.read_exact(&mut len)
                 .map_err(|_| LagottoError::NotAuthorized)?;
             let n = u32::from_be_bytes(len) as usize;
             if n == 0 {
                 break;
             }
             let mut buf = vec![0u8; n];
-            g.2.read_exact(&mut buf)
+            g.1.read_exact(&mut buf)
                 .map_err(|_| LagottoError::NotAuthorized)?;
             out.write_all(&buf)
                 .map_err(|e| LagottoError::BadDestination(e.to_string()))?;
             total += n as u64;
         }
         let mut tail = String::new();
-        g.2.read_line(&mut tail).ok();
+        g.1.read_line(&mut tail).ok();
         let r: Reply = serde_json::from_str(&tail).unwrap_or_default();
         if !r.ok {
             return Err(error_from_code(&r.code, &r.data));
         }
         Ok(total)
+    }
+
+    /// Salute del disco. `Unknown` se il disco non la dice (o manca smartctl).
+    pub fn health(&self, path: &Path) -> crate::health::Health {
+        self.request(&Request::Smart { path: path.into() })
+            .map(|r| crate::health::parse_smart(&r.data))
+            .unwrap_or(crate::health::Health::Unknown)
+    }
+
+    /// Mette il disco in sola lettura finché Lagotto lavora.
+    pub fn protect(&self, path: &Path) -> Protection {
+        match self.request(&Request::Protect { path: path.into() }) {
+            Ok(r) if r.data == "system" => Protection::SystemDisk,
+            Ok(r) if r.count == 0 => Protection::NotMounted,
+            Ok(r) => Protection::Done(r.count),
+            Err(_) => Protection::Busy,
+        }
+    }
+
+    /// Rimette il disco com'era.
+    pub fn unprotect(&self) {
+        let _ = self.request(&Request::Unprotect);
+    }
+
+    /// File della cartella personale che sono solo più nelle istantanee.
+    pub fn snapshot_files(&self, first_id: usize) -> Vec<crate::found::FoundFile> {
+        self.request(&Request::SnapList)
+            .map(|r| crate::easy::parse_snapshot_list(&r.data, first_id))
+            .unwrap_or_default()
     }
 }

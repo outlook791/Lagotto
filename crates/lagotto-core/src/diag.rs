@@ -20,6 +20,8 @@ pub enum LagottoError {
     NotAuthorized,
     /// L108: la destinazione non è una cartella scrivibile.
     BadDestination(String),
+    /// L109: fermato dall'utente.
+    Stopped,
 }
 
 impl LagottoError {
@@ -33,6 +35,7 @@ impl LagottoError {
             Self::ToolFailed { .. } => "L106",
             Self::NotAuthorized => "L107",
             Self::BadDestination(_) => "L108",
+            Self::Stopped => "L109",
         }
     }
 
@@ -47,6 +50,7 @@ impl LagottoError {
             Self::ToolFailed { .. } => "Try again; if it happens again, send a report.",
             Self::NotAuthorized => "Lagotto needs your password to read disks.",
             Self::BadDestination(_) => "Choose a folder you can write to.",
+            Self::Stopped => "You stopped the search; start it again when you want.",
         }
     }
 }
@@ -61,6 +65,7 @@ pub const USER_TEXTS: &[&str] = &[
     "Try again; if it happens again, send a report.",
     "Lagotto needs your password to read disks.",
     "Choose a folder you can write to.",
+    "You stopped the search; start it again when you want.",
 ];
 
 impl fmt::Display for LagottoError {
@@ -76,6 +81,7 @@ impl fmt::Display for LagottoError {
             Self::ToolFailed { tool, detail } => format!("{tool} failed: {detail}"),
             Self::NotAuthorized => "administrator permission denied".into(),
             Self::BadDestination(d) => format!("cannot write to {d}"),
+            Self::Stopped => "stopped".into(),
         };
         write!(f, "{} {}. {}", self.code(), what, self.hint())
     }
@@ -103,6 +109,7 @@ mod tests {
             },
             LagottoError::NotAuthorized,
             LagottoError::BadDestination("x".into()),
+            LagottoError::Stopped,
         ];
         let mut codes: Vec<_> = all.iter().map(|e| e.code()).collect();
         codes.sort();

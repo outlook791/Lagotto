@@ -5,8 +5,10 @@ mod i18n;
 use i18n::{t, tf};
 use lagotto_core::carve::{start_direct, CarveJob};
 use lagotto_core::disks::{human_size, list_disks};
+use lagotto_core::easy;
 use lagotto_core::found::{FileKind, FileState, FoundFile};
-use lagotto_core::helper::HelperReader;
+use lagotto_core::health::Health;
+use lagotto_core::helper::{HelperReader, Protection};
 use lagotto_core::moments::{group, local_ymd as ymd, Moment};
 use lagotto_core::recover::{check_destination, recover, Options};
 use lagotto_core::scan::{scan, DirectReader, Event, Reader, Target};
@@ -44,6 +46,43 @@ struct St {
     shown: Vec<usize>,
     selection: HashSet<usize>,
     dest: Option<PathBuf>,
+    /// Chi sta leggendo adesso (per fermarlo subito).
+    active_reader: Option<Arc<dyn Reader>>,
+    /// Cerca per nome nei risultati.
+    search: String,
+    /// Il computer resta sveglio mentre Lagotto lavora.
+    awake: Option<Awake>,
+}
+
+/// Finché esiste, il computer non va in sospensione (systemd-inhibit).
+/// Quando sparisce (o Lagotto si chiude) il blocco si toglie da solo.
+struct Awake(std::process::Child);
+
+impl Awake {
+    fn start() -> Option<Awake> {
+        std::process::Command::new("systemd-inhibit")
+            .args([
+                "--what=sleep:idle:handle-lid-switch",
+                "--who=Lagotto",
+                &format!("--why={}", t("Lagotto is recovering your files")),
+                "--mode=block",
+                "cat",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()
+            .map(Awake)
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        // Chiudere l'ingresso fa finire `cat`, e con lui il blocco.
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
 }
 
 type Shared = Arc<Mutex<St>>;
@@ -238,6 +277,7 @@ fn filtered(s: &St) -> Vec<usize> {
     s.files
         .iter()
         .filter(|f| what_matches(s.what, f.kind) && when_matches(s.when, f.mtime))
+        .filter(|f| s.search.is_empty() || f.path.to_lowercase().contains(&s.search.to_lowercase()))
         .map(|f| f.id)
         .collect()
 }
@@ -421,7 +461,11 @@ fn start_scan(ui: &AppWindow, st: &Shared, stop: Arc<AtomicBool>) {
         let mut s = st.lock().unwrap();
         s.nameless_dir = None;
         s.carve = None;
+        s.search.clear();
+        s.awake = Awake::start();
     }
+    ui.set_search_text(sv(""));
+    ui.set_disk_warning(sv(""));
     ui.set_found_count(0);
     ui.set_scan_subtitle(sv(format!(
         "{} · {}",
@@ -467,7 +511,7 @@ fn start_scan(ui: &AppWindow, st: &Shared, stop: Arc<AtomicBool>) {
         // Chi legge il disco: diretto per le immagini, altrimenti l'helper con la password.
         let mut helper_arc: Option<Arc<HelperReader>> = None;
         let reader: Arc<dyn Reader> = if disk.kind == DiskKind::Image || notice::is_root() {
-            Arc::new(DirectReader)
+            Arc::new(DirectReader::new())
         } else {
             push(
                 &weak,
@@ -500,6 +544,88 @@ fn start_scan(ui: &AppWindow, st: &Shared, stop: Arc<AtomicBool>) {
                 }
             }
         };
+        let line = |text: String, strong: bool| DiaryLine {
+            time: sv(elapsed(start)),
+            text: sv(text),
+            strong,
+        };
+        if let Some(h) = &helper_arc {
+            // Salute del disco: se sta morendo, lo si dice prima di stancarlo.
+            let warn = match h.health(&disk.path) {
+                Health::Failing => Some(t("This disk says it is about to fail. Recover the most important files first, and as soon as possible: every extra hour of reading can finish it.")),
+                Health::Warning => Some(t("This disk has damaged areas. Recover the most important files first; if it makes noises, stop.")),
+                _ => None,
+            };
+            if let Some(w) = warn {
+                push(&weak, line(w.clone(), true), vec![0; CURLS], None, None);
+                let _ = weak.upgrade_in_event_loop(move |ui| ui.set_disk_warning(sv(w)));
+            }
+            // Sola lettura: così il sistema non ci scrive sopra da solo.
+            let text = match h.protect(&disk.path) {
+                Protection::Done(_) => Some(t("The disk is now read-only while I work: nothing can write on it. It goes back to normal when you close Lagotto or start a new search.")),
+                Protection::SystemDisk => Some(t("This is the system disk: I can't make it read-only. Use the computer as little as possible while I search.")),
+                Protection::Busy => Some(t("I couldn't make the disk read-only (a program is writing on it). Close the other programs that use it.")),
+                Protection::NotMounted => None,
+            };
+            if let Some(text) = text {
+                push(&weak, line(text, false), vec![0; CURLS], None, None);
+            }
+        }
+        // I posti facili: il Cestino e le istantanee, dove i file sono spesso ancora interi.
+        let mut easy_files: Vec<FoundFile> = vec![];
+        if disk.kind != DiskKind::Image {
+            if let Some(home) = easy::home() {
+                let home_on = easy::home_on_disk(&disk, &home);
+                let dirs = easy::trash_dirs(&disk, &home, easy::my_uid(), home_on);
+                let trash = easy::find_trash(&dirs, &home, 0);
+                if !trash.is_empty() {
+                    push(
+                        &weak,
+                        line(
+                            tf(
+                                "In the Trash: {n} files, whole and with their names.",
+                                &[("n", &trash.len().to_string())],
+                            ),
+                            true,
+                        ),
+                        vec![0; CURLS],
+                        Some(trash.len()),
+                        None,
+                    );
+                }
+                easy_files.extend(trash);
+                if home_on {
+                    let snaps = match &helper_arc {
+                        Some(h) => h.snapshot_files(easy_files.len()),
+                        None => {
+                            let homes = easy::snapshot_homes(&home);
+                            easy::parse_snapshot_list(
+                                &easy::list_snapshot_files(&homes, &home),
+                                easy_files.len(),
+                            )
+                        }
+                    };
+                    if !snaps.is_empty() {
+                        push(
+                            &weak,
+                            line(
+                                tf(
+                                    "In the system snapshots: {n} files that are no longer in your folders, whole and with their names.",
+                                    &[("n", &snaps.len().to_string())],
+                                ),
+                                true,
+                            ),
+                            vec![0; CURLS],
+                            Some(easy_files.len() + snaps.len()),
+                            None,
+                        );
+                    }
+                    easy_files.extend(snaps);
+                }
+            }
+        }
+        let easy_n = easy_files.len();
+        st.lock().unwrap().active_reader = Some(reader.clone());
         let mut zone_total = 1usize;
         let mut unreadable = 0usize;
         let mut zone_found_before = 0usize;
@@ -581,8 +707,9 @@ fn start_scan(ui: &AppWindow, st: &Shared, stop: Arc<AtomicBool>) {
                     }
                     let snapshot = c.clone();
                     drop(c);
+                    let shown_total = total + easy_n;
                     let _ = weak.upgrade_in_event_loop(move |ui| {
-                        ui.set_found_count(total as i32);
+                        ui.set_found_count(shown_total as i32);
                         ui.set_curls(ModelRc::new(VecModel::from(
                             snapshot
                                 .into_iter()
@@ -616,6 +743,7 @@ fn start_scan(ui: &AppWindow, st: &Shared, stop: Arc<AtomicBool>) {
                     );
                 }
                 Event::Done { total } => {
+                    let total = total + easy_n;
                     let mut text = tf("Done: {n} files found.", &[("n", &total.to_string())]);
                     if total == 0 {
                         text.push(' ');
@@ -647,8 +775,19 @@ fn start_scan(ui: &AppWindow, st: &Shared, stop: Arc<AtomicBool>) {
         );
         {
             let mut s = st.lock().unwrap();
-            s.files = files;
+            let mut files = files;
+            // I file dei posti facili vengono per primi, con numeri nuovi.
+            let mut all = easy_files;
+            all.append(&mut files);
+            for (i, f) in all.iter_mut().enumerate() {
+                f.id = i;
+            }
+            s.files = all;
             s.targets = targets;
+            s.active_reader = None;
+            if s.carve.is_none() {
+                s.awake = None;
+            }
             s.reader = Some(reader);
             s.helper = helper_arc;
             s.no_filesystem = unreadable >= zone_total;
@@ -744,6 +883,9 @@ fn start_carve(ui: &AppWindow, st: &Shared) {
             s.dest = Some(dest);
             s.carve = Some(job.clone());
             s.nameless_dir = Some(nameless.clone());
+            if s.awake.is_none() {
+                s.awake = Awake::start();
+            }
         }
         let start = Instant::now();
         let first = DiaryLine {
@@ -804,7 +946,11 @@ fn start_carve(ui: &AppWindow, st: &Shared) {
             ),
             Err(e) => err_text(&e),
         };
-        st.lock().unwrap().carve = None;
+        {
+            let mut s = st.lock().unwrap();
+            s.carve = None;
+            s.awake = None;
+        }
         let folder = nameless.display().to_string();
         let _ = weak.upgrade_in_event_loop(move |ui| {
             ui.set_scanning(false);
@@ -892,11 +1038,8 @@ fn do_recover(ui: &AppWindow, st: &Shared) {
     ui.set_recover_progress(0.0);
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let (y, m, d) = ymd(std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0));
-        let _ = (y, m, d);
+        // Il computer resta sveglio finché la copia non è finita.
+        let _awake = Awake::start();
         let opts = Options {
             folder_name: day_folder(),
             kind_folder: Box::new(|k| t(k.label())),
@@ -1080,7 +1223,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let stop = stop.clone();
         let (w, st) = (ui.as_weak(), st.clone());
         ui.on_pause_scan(move || {
-            // Fase 2: PhotoRec si ferma subito. Fase 1: Sleuth Kit finisce la parte in corso.
+            // Si ferma subito: PhotoRec nella fase 2, Sleuth Kit nella fase 1.
             let job = st.lock().unwrap().carve.clone();
             match job {
                 Some(j) => {
@@ -1090,8 +1233,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 None => {
                     stop.store(true, Ordering::SeqCst);
-                    w.unwrap()
-                        .set_scan_progress(sv(t("Stopping after this part…")));
+                    // Sleuth Kit si ferma subito, anche a metà di una parte.
+                    if let Some(r) = st.lock().unwrap().active_reader.clone() {
+                        r.cancel();
+                    }
+                    w.unwrap().set_scan_progress(sv(t("Stopping…")));
                 }
             }
         });
@@ -1211,9 +1357,27 @@ fn main() -> Result<(), slint::PlatformError> {
                 s.files.clear();
                 s.selection.clear();
                 s.reader = None;
+                s.awake = None;
+                // Il disco torna com'era (in scrittura), e l'helper si chiude.
+                if let Some(h) = s.helper.take() {
+                    std::thread::spawn(move || {
+                        h.unprotect();
+                        drop(h);
+                    });
+                }
             }
             ui.set_screen(2);
             refresh_disks(&ui, &st);
+        });
+    }
+    {
+        let (w, st) = (ui.as_weak(), st.clone());
+        ui.on_search_changed(move |text| {
+            let ui = w.unwrap();
+            let mut s = st.lock().unwrap();
+            s.search = text.trim().to_string();
+            s.moment = None;
+            refresh_results(&ui, &mut s);
         });
     }
     ui.on_open_guide(|| open_path("https://github.com/outlook791/Lagotto#readme"));

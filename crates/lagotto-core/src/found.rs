@@ -78,6 +78,10 @@ pub enum Origin {
     Names,
     /// Ricostruito dal contenuto grezzo (PhotoRec), senza nome.
     Carved,
+    /// Ancora intero nel Cestino, con il nome.
+    Trash,
+    /// Ancora intero in un'istantanea del sistema (Snapper, Timeshift).
+    Snapshot,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,6 +101,8 @@ pub struct FoundFile {
     pub origin: Origin,
     /// Il file era cancellato (non solo nascosto o in un filesystem rovinato).
     pub deleted: bool,
+    /// Dove si legge oggi, per i file dei posti facili (Cestino, istantanee).
+    pub live: Option<std::path::PathBuf>,
 }
 
 impl FoundFile {

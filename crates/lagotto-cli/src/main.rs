@@ -45,7 +45,7 @@ fn resolve(arg: &str) -> Disk {
 /// Chi legge il disco: diretto (immagini, amministratore) o l'helper con la password.
 fn reader_for(disk: &Disk) -> (Arc<dyn Reader>, Option<Arc<HelperReader>>) {
     if disk.kind == DiskKind::Image || notice::is_root() {
-        return (Arc::new(DirectReader), None);
+        return (Arc::new(DirectReader::new()), None);
     }
     let helper = HelperReader::default_path()
         .unwrap_or_else(|| die("lagotto-helper not found next to lagotto"));

@@ -12,6 +12,7 @@ Requires:       sleuthkit
 Requires:       testdisk
 Requires:       polkit
 Requires:       util-linux
+Requires:       smartmontools
 Recommends:     perl-Image-ExifTool
 Recommends:     smartmontools
 

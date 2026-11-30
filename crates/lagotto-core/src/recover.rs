@@ -238,10 +238,12 @@ pub fn recover(
     let mut seen: HashSet<[u8; 32]> = HashSet::new();
     for (i, f) in files.iter().enumerate() {
         progress(i, files.len());
-        let Some(t) = f.source.parse::<usize>().ok().and_then(|i| targets.get(i)) else {
+        // I file dei posti facili si leggono dove sono oggi; gli altri dal disco.
+        let target = f.source.parse::<usize>().ok().and_then(|i| targets.get(i));
+        if f.live.is_none() && target.is_none() {
             sum.failed += 1;
             continue;
-        };
+        }
         let dir = root.join((opts.kind_folder)(f.kind));
         let sub = f
             .path
@@ -263,7 +265,22 @@ pub fn recover(
                     .map_err(|_| LagottoError::BadDestination(dir.display().to_string()))?,
                 hash: Sha256::new(),
             };
-            reader.cat(t, &f.inode, &mut out)?;
+            match (&f.live, target) {
+                (Some(live), _) => match File::open(live) {
+                    Ok(mut src) => {
+                        std::io::copy(&mut src, &mut out)
+                            .map_err(|e| LagottoError::BadDestination(e.to_string()))?;
+                    }
+                    // Nelle istantanee serve l'helper.
+                    Err(_) => {
+                        reader.read_protected(live, &mut out)?;
+                    }
+                },
+                (None, Some(t)) => {
+                    reader.cat(t, &f.inode, &mut out)?;
+                }
+                (None, None) => unreachable!(),
+            }
             out.file.sync_all().ok();
             Ok(out.hash.finalize().into())
         })();
@@ -305,8 +322,8 @@ pub fn recover(
         } else {
             dir
         };
-        let target = unique_path(&final_dir, &name);
-        if fs::rename(&tmp_named, &target).is_err() {
+        let target_path = unique_path(&final_dir, &name);
+        if fs::rename(&tmp_named, &target_path).is_err() {
             let _ = fs::remove_file(&tmp_named);
             sum.failed += 1;
             continue;
@@ -402,6 +419,50 @@ mod tests {
         fs::write(d.join("foto (1).jpg"), b"x").unwrap();
         assert_eq!(unique_path(&d, "foto.jpg"), d.join("foto (2).jpg"));
         assert_eq!(unique_path(&d, "nuovo.jpg"), d.join("nuovo.jpg"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn from_trash() {
+        // Un file del Cestino si copia da dove è, con le sue cartelle.
+        let d = std::env::temp_dir().join(format!("lagotto-trash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("trash")).unwrap();
+        fs::create_dir_all(d.join("out")).unwrap();
+        fs::write(d.join("trash/tesi.txt"), b"la tesi").unwrap();
+        let f = FoundFile {
+            id: 0,
+            source: String::new(),
+            inode: String::new(),
+            path: "/Documenti/tesi.txt".into(),
+            size: 7,
+            mtime: 0,
+            kind: FileKind::Document,
+            state: FileState::Unknown,
+            origin: crate::found::Origin::Trash,
+            deleted: true,
+            live: Some(d.join("trash/tesi.txt")),
+        };
+        let opts = Options {
+            folder_name: "Lagotto".into(),
+            kind_folder: Box::new(|_| "Documenti".into()),
+            damaged_folder: "Danneggiati".into(),
+            nameless_dir: None,
+        };
+        let sum = recover(
+            &[&f],
+            &[],
+            &crate::scan::DirectReader::new(),
+            &d.join("out"),
+            &opts,
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(sum.recovered, 1);
+        let back = d.join("out/Lagotto/Documenti/Documenti/tesi.txt");
+        assert_eq!(fs::read(&back).unwrap(), b"la tesi");
+        // L'originale nel Cestino resta dov'era.
+        assert!(d.join("trash/tesi.txt").exists());
         fs::remove_dir_all(&d).unwrap();
     }
 

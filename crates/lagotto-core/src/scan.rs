@@ -28,36 +28,52 @@ pub trait Reader: Send + Sync {
     fn partitions(&self, path: &Path) -> Result<String, LagottoError>;
     /// Contenuto del file `inode` scritto in `out` (`icat`).
     fn cat(&self, t: &Target, inode: &str, out: &mut dyn Write) -> Result<u64, LagottoError>;
+    /// Ferma subito la lettura in corso, se c'è.
+    fn cancel(&self) {}
+    /// Legge un file che l'utente non può aprire da solo (istantanee).
+    fn read_protected(&self, path: &Path, _out: &mut dyn Write) -> Result<u64, LagottoError> {
+        Err(LagottoError::SourceUnreadable(path.display().to_string()))
+    }
 }
 
 /// Lettore diretto: esegue Sleuth Kit con i permessi di chi lo chiama.
-pub struct DirectReader;
+#[derive(Default)]
+pub struct DirectReader {
+    stop: std::sync::atomic::AtomicBool,
+}
 
-fn run_capture(cmd: &str, args: &[String]) -> Result<String, LagottoError> {
-    crate::tools::require(cmd)?;
-    let out = Command::new(cmd)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| LagottoError::ToolFailed {
-            tool: cmd.into(),
-            detail: e.to_string(),
-        })?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        if err.contains("Permission denied") {
-            return Err(LagottoError::NotAuthorized);
-        }
-        if err.contains("Cannot determine file system type") || err.contains("Possible encryption")
-        {
-            return Err(LagottoError::UnknownFilesystem);
-        }
-        return Err(LagottoError::ToolFailed {
-            tool: cmd.into(),
-            detail: err.lines().last().unwrap_or("").into(),
-        });
+impl DirectReader {
+    pub fn new() -> DirectReader {
+        DirectReader::default()
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+
+    fn run_capture(&self, cmd: &str, args: &[String]) -> Result<String, LagottoError> {
+        use std::sync::atomic::Ordering;
+        let path = crate::tools::require(cmd)?;
+        self.stop.store(false, Ordering::SeqCst);
+        let mut c = Command::new(path);
+        c.args(args);
+        let out =
+            crate::tools::capture_stoppable(c, cmd, &mut || self.stop.load(Ordering::SeqCst))?;
+        if !out.success {
+            return Err(tool_error(cmd, out.stderr.trim()));
+        }
+        Ok(out.stdout)
+    }
+}
+
+/// L'errore giusto dal messaggio di Sleuth Kit.
+pub fn tool_error(cmd: &str, err: &str) -> LagottoError {
+    if err.contains("Permission denied") {
+        return LagottoError::NotAuthorized;
+    }
+    if err.contains("Cannot determine file system type") || err.contains("Possible encryption") {
+        return LagottoError::UnknownFilesystem;
+    }
+    LagottoError::ToolFailed {
+        tool: cmd.into(),
+        detail: err.lines().last().unwrap_or("").into(),
+    }
 }
 
 pub fn fls_args(t: &Target) -> Vec<String> {
@@ -83,10 +99,13 @@ pub fn icat_args(t: &Target, inode: &str) -> Vec<String> {
 
 impl Reader for DirectReader {
     fn list_deleted(&self, t: &Target) -> Result<String, LagottoError> {
-        run_capture("fls", &fls_args(t))
+        self.run_capture("fls", &fls_args(t))
     }
     fn partitions(&self, path: &Path) -> Result<String, LagottoError> {
-        run_capture("mmls", &[path.display().to_string()])
+        self.run_capture("mmls", &[path.display().to_string()])
+    }
+    fn cancel(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     fn cat(&self, t: &Target, inode: &str, out: &mut dyn Write) -> Result<u64, LagottoError> {
         crate::tools::require("icat")?;
@@ -222,6 +241,7 @@ pub fn parse_body(text: &str, source: &str, first_id: usize) -> Vec<FoundFile> {
             state: FileState::Unknown,
             origin: Origin::Names,
             deleted,
+            live: None,
         });
     }
     out
@@ -307,6 +327,8 @@ pub fn scan(
                 all.extend(files);
                 on(Event::Found { total: all.len() });
             }
+            // Fermato dall'utente: niente "illeggibile", si chiude e basta.
+            Err(LagottoError::Stopped) => break,
             Err(e) => on(Event::Unreadable {
                 label: t.label.clone(),
                 error: e,

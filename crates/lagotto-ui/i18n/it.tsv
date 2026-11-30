@@ -64,7 +64,6 @@ Damaged	Danneggiati
 Don't save anything on the disk you want to recover from: you could overwrite the lost files.	Non salvare niente sul disco da cui vuoi recuperare: potresti sovrascrivere i file persi.
 Open a disk image	Apri un'immagine del disco
 Disk images	Immagini di dischi
-Stopping after this part…	Mi fermo alla fine di questa parte…
 {d} {month} {y}	{d} {month} {y}
 {d1}–{d2} {month} {y}	{d1}–{d2} {month} {y}
 {n} photos	{n} foto
@@ -147,3 +146,14 @@ Phase 2 finished: {n} files rebuilt without names.	Fase 2 finita: {n} file ricos
 Phase 2 stopped: {n} files rebuilt without names.	Fase 2 fermata: {n} file ricostruiti senza nome.
 {n} files rebuilt without names are already saved in {folder}.	{n} file ricostruiti senza nome sono già salvati in {folder}.
 Plus {n} files rebuilt without names, in their own folder.	In più {n} file ricostruiti senza nome, in una cartella a parte.
+You stopped the search; start it again when you want.	Hai fermato la ricerca; riavviala quando vuoi.
+Lagotto is recovering your files	Lagotto sta recuperando i tuoi file
+This disk says it is about to fail. Recover the most important files first, and as soon as possible: every extra hour of reading can finish it.	Questo disco dice che sta per guastarsi. Recupera prima i file più importanti, e il prima possibile: ogni ora di lettura in più può finirlo.
+This disk has damaged areas. Recover the most important files first; if it makes noises, stop.	Questo disco ha zone rovinate. Recupera prima i file più importanti; se fa rumori strani, fermati.
+The disk is now read-only while I work: nothing can write on it. It goes back to normal when you close Lagotto or start a new search.	Mentre lavoro il disco è in sola lettura: niente ci può scrivere sopra. Torna normale quando chiudi Lagotto o fai una nuova ricerca.
+This is the system disk: I can't make it read-only. Use the computer as little as possible while I search.	È il disco del sistema: non lo posso mettere in sola lettura. Usa il computer il meno possibile mentre cerco.
+I couldn't make the disk read-only (a program is writing on it). Close the other programs that use it.	Non sono riuscito a mettere il disco in sola lettura (un programma ci sta scrivendo). Chiudi gli altri programmi che lo usano.
+In the Trash: {n} files, whole and with their names.	Nel Cestino: {n} file, interi e con il loro nome.
+In the system snapshots: {n} files that are no longer in your folders, whole and with their names.	Nelle istantanee del sistema: {n} file che non sono più nelle tue cartelle, interi e con il loro nome.
+Stopping…	Mi fermo…
+Search a name…	Cerca un nome…
